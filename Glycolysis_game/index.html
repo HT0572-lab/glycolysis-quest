@@ -1,0 +1,718 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Glycolysis Quest</title>
+<style>
+body{margin:0;overflow:hidden;background:#222;touch-action:none}
+canvas{display:block;margin:0 auto;background:#fff;touch-action:none}
+#dpad{
+  position:fixed;
+  left:22px;
+  bottom:22px;
+  width:174px;
+  height:174px;
+  display:grid;
+  grid-template-columns:58px 58px 58px;
+  grid-template-rows:58px 58px 58px;
+  gap:0;
+  z-index:10;
+  user-select:none;
+  -webkit-user-select:none;
+  touch-action:none;
+}
+#dpad button{
+  width:54px;
+  height:54px;
+  margin:2px;
+  border-radius:14px;
+  border:2px solid rgba(0,0,0,.75);
+  background:rgba(255,255,255,.72);
+  font-size:26px;
+  font-weight:bold;
+  line-height:1;
+}
+#dpad button:active,.dpad-on{background:rgba(180,180,180,.9)!important}
+#dpad .up{grid-column:2;grid-row:1}
+#dpad .left{grid-column:1;grid-row:2}
+#dpad .center{grid-column:2;grid-row:2;background:rgba(255,255,255,.35);pointer-events:none}
+#dpad .right{grid-column:3;grid-row:2}
+#dpad .down{grid-column:2;grid-row:3}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="dpad" aria-label="movement controls">
+  <button class="up" data-dir="up">▲</button>
+  <button class="left" data-dir="left">◀</button>
+  <button class="center" tabindex="-1"></button>
+  <button class="right" data-dir="right">▶</button>
+  <button class="down" data-dir="down">▼</button>
+</div>
+
+<script>
+const cv=document.getElementById("c");
+const ctx=cv.getContext("2d");
+const dpadEl=document.getElementById("dpad");
+
+const isMobile=/iPhone|Android|iPad|iPod/i.test(navigator.userAgent);
+// 十字キーはスマホ判定に依存させず常時表示する
+dpadEl.style.display="grid";
+
+// =====================
+// カメラ倍率
+// =====================
+let zoom=isMobile ? 0.75 : 1.0;
+let lastPinchDist=null;
+
+// =====================
+// 画面サイズ
+// =====================
+function resizeCanvas(){
+  if(isMobile){
+    cv.width=window.innerWidth;
+    cv.height=window.innerHeight;
+  }else{
+    cv.width=800;
+    cv.height=600;
+  }
+
+}
+window.addEventListener("resize",resizeCanvas);
+
+// =====================
+// 画像
+// =====================
+const playerImgs=[
+ "Glc.png","Glc6P.png","Frc6P.png","Frc16P.png",
+ "GAP.png","13PG.png","3PG.png","2PG.png","PEG.png","PA.png"
+];
+const playerImages=playerImgs.map(src=>{
+  const img=new Image();
+  img.src=src;
+  return img;
+});
+
+const atpImg=new Image();
+atpImg.src="ATP.png";
+
+const eggImg=new Image();
+eggImg.src="Egg.png";
+
+const mapImg=new Image();
+mapImg.src="Cell.jpg";
+
+// =====================
+// マップ
+// =====================
+let W=4500,H=2250;
+const off=document.createElement("canvas");
+const octx=off.getContext("2d",{willReadFrequently:true});
+let mapReady=false;
+
+const atps=[];
+const nads=[];
+const pis=[];
+const adps=[];
+
+function makeItem(n){
+  const arr=[];
+  for(let i=0;i<n;i++){
+    arr.push({
+      x:Math.random()*W,
+      y:Math.random()*H,
+      vx:(Math.random()-0.5)*50,
+      vy:(Math.random()-0.5)*50,
+      taken:false
+    });
+  }
+  return arr;
+}
+
+mapImg.onload=()=>{
+  W=4500;
+  H=Math.round(mapImg.height*(W/mapImg.width));
+
+  off.width=W;
+  off.height=H;
+  octx.drawImage(mapImg,0,0,W,H);
+
+  atps.push(...makeItem(25));
+  nads.push(...makeItem(10));
+  pis.push(...makeItem(10));
+  adps.push(...makeItem(15));
+
+  mapReady=true;
+};
+
+// =====================
+// プレイヤー
+// =====================
+const p={x:800,y:800,r:68,speed:220};
+const key={w:0,a:0,s:0,d:0};
+const PLAYER_SIZE=288;
+
+// =====================
+// スマホ用十字キー
+// =====================
+const move={up:0,down:0,left:0,right:0};
+function movingByDpad(){
+  return move.up||move.down||move.left||move.right;
+}
+
+resizeCanvas();
+
+// =====================
+// キーボード入力
+// =====================
+window.addEventListener("keydown",e=>{
+  if(e.key==="+"||e.key==="="){
+    zoom=Math.min(1.5,zoom+0.1);
+    e.preventDefault();
+    return;
+  }
+
+  if(e.key==="-"||e.key==="_"){
+    zoom=Math.max(0.5,zoom-0.1);
+    e.preventDefault();
+    return;
+  }
+
+  const k=e.key.toLowerCase();
+  if(k in key){
+    key[k]=1;
+    e.preventDefault();
+  }
+});
+
+window.addEventListener("keyup",e=>{
+  const k=e.key.toLowerCase();
+  if(k in key){
+    key[k]=0;
+    e.preventDefault();
+  }
+});
+
+// =====================
+// 十字キー入力
+// =====================
+function setDpad(dir,on){
+  if(!(dir in move)) return;
+  move[dir]=on ? 1 : 0;
+}
+
+dpadEl.querySelectorAll("button[data-dir]").forEach(btn=>{
+  const dir=btn.dataset.dir;
+
+  btn.addEventListener("pointerdown",e=>{
+    e.preventDefault();
+    btn.setPointerCapture(e.pointerId);
+    setDpad(dir,1);
+    btn.classList.add("dpad-on");
+  });
+
+  function release(e){
+    e.preventDefault();
+    setDpad(dir,0);
+    btn.classList.remove("dpad-on");
+  }
+
+  btn.addEventListener("pointerup",release);
+  btn.addEventListener("pointercancel",release);
+  btn.addEventListener("lostpointercapture",()=>{
+    setDpad(dir,0);
+    btn.classList.remove("dpad-on");
+  });
+});
+
+// =====================
+// タッチ入力（画面ピンチでズーム）
+// =====================
+function getPinchDist(e){
+  const dx=e.touches[0].clientX-e.touches[1].clientX;
+  const dy=e.touches[0].clientY-e.touches[1].clientY;
+  return Math.hypot(dx,dy);
+}
+
+cv.addEventListener("touchstart",e=>{
+  e.preventDefault();
+
+  if(e.touches.length===2){
+    lastPinchDist=getPinchDist(e);
+  }
+},{passive:false});
+
+cv.addEventListener("touchmove",e=>{
+  e.preventDefault();
+
+  if(e.touches.length===2){
+    const d=getPinchDist(e);
+    if(lastPinchDist!==null){
+      if(d>lastPinchDist) zoom=Math.min(1.5,zoom+0.02);
+      if(d<lastPinchDist) zoom=Math.max(0.5,zoom-0.02);
+    }
+    lastPinchDist=d;
+  }
+},{passive:false});
+
+cv.addEventListener("touchend",e=>{
+  e.preventDefault();
+  if(e.touches.length<2) lastPinchDist=null;
+},{passive:false});
+
+// =====================
+// 状態
+// =====================
+const route=["HK","PGI","PFK","ALD","GAPDH","PGK","PGM","ENO","PK"];
+let stage=0,lives=3;
+let hasATP=false,hasNAD=false,hasPi=false,hasADP=false;
+let clear=false,gameover=false;
+let effect=null;
+
+// =====================
+// 酵素
+// =====================
+const enzymeTypes=["HK","PGI","PFK","ALD","GAPDH","PGK","PGM","ENO","PK","MISS"];
+const enzymes=[];
+
+function randSpeed(base){
+  return (Math.random()*0.5+0.75)*base;
+}
+
+enzymeTypes.forEach(type=>{
+  for(let i=0;i<4;i++){
+    let base=60;
+    if(type==="MISS") base=90;
+    if(type==="HK"||type==="PFK") base=40;
+
+    enzymes.push({
+      x:Math.random()*W,
+      y:Math.random()*H,
+      vx:(Math.random()-0.5)*randSpeed(base),
+      vy:(Math.random()-0.5)*randSpeed(base),
+      name:type
+    });
+  }
+});
+
+const enzymeLabel={
+  HK:"ヘキソキナーゼ",
+  PGI:"ホスホグルコースイソメラーゼ",
+  PFK:"ホスホフルクトキナーゼ",
+  ALD:"アルドラーゼ",
+  GAPDH:"GAPDH",
+  PGK:"ホスホグリセリン酸キナーゼ",
+  PGM:"ホスホグリセリン酸ムターゼ",
+  ENO:"エノラーゼ",
+  PK:"ピルビン酸キナーゼ",
+  MISS:"クエン酸シンターゼ"
+};
+
+// =====================
+// 壁判定
+// =====================
+function isWall(x,y){
+  if(!mapReady) return false;
+  if(x<0||y<0||x>=W||y>=H) return true;
+
+  const d=octx.getImageData(x|0,y|0,1,1).data;
+  const r=d[0],g=d[1],b=d[2];
+
+  return (g>r+25)&&(g>b+25)&&(r<230);
+}
+
+function hit(x,y){
+  for(let i=0;i<40;i++){
+    const a=i*Math.PI*2/40;
+    if(isWall(x+Math.cos(a)*p.r,y+Math.sin(a)*p.r)) return true;
+  }
+  return false;
+}
+
+// =====================
+// カメラ
+// =====================
+function cam(){
+  const viewW=cv.width/zoom;
+  const viewH=cv.height/zoom;
+
+  return {
+    x:Math.max(0,Math.min(W-viewW,p.x-viewW/2)),
+    y:Math.max(0,Math.min(H-viewH,p.y-viewH/2))
+  };
+}
+
+// =====================
+// ミス処理
+// =====================
+function miss(){
+  lives--;
+  stage=0;
+  hasATP=false;
+  hasNAD=false;
+  hasPi=false;
+  hasADP=false;
+  effect={type:"bad",t:0};
+
+  if(lives<=0){
+    gameover=true;
+  }
+}
+
+// =====================
+// アイテム移動
+// =====================
+function moveItems(arr,dt){
+  arr.forEach(i=>{
+    if(i.taken) return;
+
+    i.x+=i.vx*dt;
+    i.y+=i.vy*dt;
+
+    if(i.x<0||i.x>W) i.vx*=-1;
+    if(i.y<0||i.y>H) i.vy*=-1;
+  });
+}
+
+// =====================
+// 更新
+// =====================
+function update(dt){
+  if(clear||gameover) return;
+
+  let vx=(key.d||move.right)-(key.a||move.left);
+  let vy=(key.s||move.down)-(key.w||move.up);
+
+  const l=Math.hypot(vx,vy);
+  if(l){
+    vx/=l;
+    vy/=l;
+  }
+
+  const nx=p.x+vx*p.speed*dt;
+  const ny=p.y+vy*p.speed*dt;
+
+  if(!hit(nx,p.y)) p.x=nx;
+  if(!hit(p.x,ny)) p.y=ny;
+
+  enzymes.forEach(e=>{
+    e.x+=e.vx*dt;
+    e.y+=e.vy*dt;
+
+    if(e.x<0||e.x>W) e.vx*=-1;
+    if(e.y<0||e.y>H) e.vy*=-1;
+  });
+
+  moveItems(atps,dt);
+  moveItems(nads,dt);
+  moveItems(pis,dt);
+  moveItems(adps,dt);
+
+  atps.forEach(a=>{
+    if(!a.taken && Math.hypot(p.x-a.x,p.y-a.y)<75){
+      hasATP=true;
+      a.taken=true;
+    }
+  });
+
+  nads.forEach(n=>{
+    if(!n.taken && Math.hypot(p.x-n.x,p.y-n.y)<75){
+      hasNAD=true;
+      n.taken=true;
+    }
+  });
+
+  pis.forEach(pi=>{
+    if(!pi.taken && Math.hypot(p.x-pi.x,p.y-pi.y)<75){
+      hasPi=true;
+      pi.taken=true;
+    }
+  });
+
+  adps.forEach(a=>{
+    if(!a.taken && Math.hypot(p.x-a.x,p.y-a.y)<75){
+      hasADP=true;
+      a.taken=true;
+    }
+  });
+
+  enzymes.forEach(e=>{
+    if(Math.hypot(p.x-e.x,p.y-e.y)<75){
+
+      const needATP=(e.name==="HK"||e.name==="PFK");
+      const needNADPi=(e.name==="GAPDH");
+      const needADP=(e.name==="PGK"||e.name==="PK");
+
+      if(needATP && !hasATP){
+        miss();
+        e.x+=200;
+        e.y+=200;
+        return;
+      }
+
+      if(needNADPi && (!hasNAD||!hasPi)){
+        miss();
+        e.x+=200;
+        e.y+=200;
+        return;
+      }
+
+      if(needADP && !hasADP){
+        miss();
+        e.x+=200;
+        e.y+=200;
+        return;
+      }
+
+      if(!needATP && hasATP){
+        miss();
+        e.x+=200;
+        e.y+=200;
+        return;
+      }
+
+      if(!needNADPi && (hasNAD||hasPi)){
+        miss();
+        e.x+=200;
+        e.y+=200;
+        return;
+      }
+
+      if(!needADP && hasADP){
+        miss();
+        e.x+=200;
+        e.y+=200;
+        return;
+      }
+
+      if(route[stage]===e.name){
+        if(needATP) hasATP=false;
+        if(needNADPi){
+          hasNAD=false;
+          hasPi=false;
+        }
+        if(needADP) hasADP=false;
+
+        stage++;
+        effect={type:"good",t:0};
+
+        if(stage>=playerImages.length-1){
+          clear=true;
+        }
+      }else{
+        miss();
+      }
+
+      e.x+=200;
+      e.y+=200;
+    }
+  });
+
+  if(effect){
+    effect.t+=dt;
+    if(effect.t>0.4) effect=null;
+  }
+}
+
+// =====================
+// アイテム描画
+// =====================
+function drawCircleItem(x,y,label,color,r=28){
+  ctx.fillStyle=color;
+  ctx.beginPath();
+  ctx.arc(x,y,r,0,Math.PI*2);
+  ctx.fill();
+
+  ctx.strokeStyle="black";
+  ctx.lineWidth=2;
+  ctx.stroke();
+
+  ctx.fillStyle="black";
+  ctx.font="bold "+Math.max(10,14*zoom)+"px sans-serif";
+  ctx.textAlign="center";
+  ctx.fillText(label,x,y+5*zoom);
+}
+
+// =====================
+// 描画
+// =====================
+function draw(){
+  ctx.clearRect(0,0,cv.width,cv.height);
+  const c=cam();
+
+  const viewW=cv.width/zoom;
+  const viewH=cv.height/zoom;
+
+  function sx(x){return (x-c.x)*zoom;}
+  function sy(y){return (y-c.y)*zoom;}
+
+  if(mapReady){
+    ctx.drawImage(off,c.x,c.y,viewW,viewH,0,0,cv.width,cv.height);
+  }
+
+  atps.forEach(a=>{
+    if(!a.taken){
+      ctx.drawImage(
+        atpImg,
+        sx(a.x)-35*zoom,
+        sy(a.y)-35*zoom,
+        70*zoom,
+        70*zoom
+      );
+    }
+  });
+
+  nads.forEach(n=>{
+    if(!n.taken){
+      drawCircleItem(
+        sx(n.x),
+        sy(n.y),
+        "NAD+",
+        "#c8f7ff",
+        28*zoom
+      );
+    }
+  });
+
+  pis.forEach(pi=>{
+    if(!pi.taken){
+      drawCircleItem(
+        sx(pi.x),
+        sy(pi.y),
+        "Pi",
+        "#e6d0ff",
+        28*zoom
+      );
+    }
+  });
+
+  adps.forEach(a=>{
+    if(!a.taken){
+      drawCircleItem(
+        sx(a.x),
+        sy(a.y),
+        "ADP",
+        "#ffd6a5",
+        28*zoom
+      );
+    }
+  });
+
+  enzymes.forEach(e=>{
+    const ex=sx(e.x);
+    const ey=sy(e.y);
+
+    ctx.fillStyle="white";
+    ctx.beginPath();
+    ctx.arc(ex,ey,34*zoom,0,Math.PI*2);
+    ctx.fill();
+
+    ctx.strokeStyle="black";
+    ctx.lineWidth=2;
+    ctx.stroke();
+
+    ctx.fillStyle="black";
+    ctx.font=Math.max(7,9*zoom)+"px sans-serif";
+    ctx.textAlign="center";
+    ctx.fillText(enzymeLabel[e.name],ex,ey+4*zoom);
+  });
+
+  const img=playerImages[stage];
+  const pulse=(key.w||key.a||key.s||key.d||movingByDpad())
+    ? Math.sin(Date.now()/90)*14
+    : 0;
+
+  const size=(PLAYER_SIZE+pulse)*zoom;
+
+  ctx.drawImage(
+    img,
+    sx(p.x)-size/2,
+    sy(p.y)-size/2,
+    size,
+    size
+  );
+
+  const uiX=Math.max(10,cv.width-305);
+  const uiY=Math.max(10,cv.height-95);
+
+  ctx.fillStyle="rgba(255,255,255,0.85)";
+  ctx.fillRect(uiX,uiY,295,85);
+
+  ctx.fillStyle="black";
+  ctx.font="14px sans-serif";
+  ctx.textAlign="left";
+  ctx.fillText("stage:"+stage+"  lives:"+lives,uiX+10,uiY+23);
+  ctx.fillText("ATP:"+hasATP+" NAD+:"+hasNAD+" Pi:"+hasPi+" ADP:"+hasADP,uiX+10,uiY+47);
+  ctx.fillText("zoom:"+zoom.toFixed(2),uiX+10,uiY+71);
+
+
+  if(effect){
+    const a=1-effect.t/0.4;
+    ctx.fillStyle=effect.type==="good"
+      ? "rgba(0,255,0,"+a+")"
+      : "rgba(255,0,0,"+a+")";
+    ctx.fillRect(0,0,cv.width,cv.height);
+  }
+
+  if(clear){
+    ctx.fillStyle="white";
+    ctx.fillRect(0,0,cv.width,cv.height);
+
+    ctx.drawImage(
+      playerImages[playerImages.length-1],
+      cv.width/2-160,
+      cv.height/2-220,
+      320,
+      320
+    );
+
+    ctx.fillStyle="black";
+    ctx.font="48px sans-serif";
+    ctx.textAlign="center";
+    ctx.fillText("CLEAR!",cv.width/2,cv.height/2+150);
+  }
+
+  if(gameover){
+    ctx.fillStyle="white";
+    ctx.fillRect(0,0,cv.width,cv.height);
+
+    ctx.drawImage(
+      eggImg,
+      cv.width/2-160,
+      cv.height/2-220,
+      320,
+      320
+    );
+
+    ctx.fillStyle="black";
+    ctx.font="48px sans-serif";
+    ctx.textAlign="center";
+    ctx.fillText("GAME OVER",cv.width/2,cv.height/2+150);
+  }
+}
+
+// =====================
+// ループ
+// =====================
+let last=performance.now();
+let lastFrame=0;
+
+function loop(t){
+  // スマホでは30fpsに制限して発熱と電池消費を抑える
+  if(isMobile && t-lastFrame<33){
+    requestAnimationFrame(loop);
+    return;
+  }
+  lastFrame=t;
+
+  const dt=Math.min(0.05,(t-last)/1000);
+  last=t;
+  update(dt);
+  draw();
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
